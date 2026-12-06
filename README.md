@@ -4,7 +4,24 @@
 
 ## Install
 
-Copy `approval-gate.ts` to `~/.omp/agent/extensions/`, then restart omp. omp loads every `.ts` file in that folder. The extension needs macOS (`afplay`, `osascript`).
+Requires omp with extension support.
+
+```
+omp install github:guff192/omp-approval-gate
+```
+
+To work on the extension, clone the repo and link it instead. The link follows your edits, and the repo stays the only copy:
+
+```
+git clone git@github.com:guff192/omp-approval-gate.git
+omp plugin link ./omp-approval-gate
+```
+
+Restart omp after installing. To remove it, run `omp plugin uninstall omp-approval-gate`.
+
+Do not also copy `approval-gate.ts` into `~/.omp/agent/extensions/`. omp would load the gate twice and ask twice.
+
+The sound and the desktop banner need macOS (`afplay`, `osascript`). On other systems the gate asks and applies rules as usual, and `/gate-sound` and `/gate-notify` say they need macOS.
 
 ## What happens on a gated call
 

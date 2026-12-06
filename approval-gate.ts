@@ -29,10 +29,12 @@ const allowedCalls = new Set<string>();
 const allowedTools = new Set<string>();
 const warned = new Set<string>();
 
+// The sound uses afplay and the banner uses osascript, so both are macOS only.
+const IS_MAC = process.platform === "darwin";
 // Prompt sound. In memory only: /gate-sound turns it on or off for this process.
-let soundEnabled = true;
+let soundEnabled = IS_MAC;
 // Desktop notification. In memory only: /gate-notify turns it on or off for this process.
-let notifyEnabled = true;
+let notifyEnabled = IS_MAC;
 const ALERT_SOUND = "/System/Library/Sounds/Glass.aiff";
 const ALERT_DELAY_MS = 20_000;
 const ALERT_REPEAT_MS = 15_000;
@@ -560,6 +562,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("gate-sound", {
 		description: "Turn the approval prompt sound on or off: /gate-sound [on|off]",
 		handler: async (args, ctx) => {
+			if (!IS_MAC) return ctx.ui.notify("The prompt sound needs macOS", "warning");
 			const arg = args.trim().toLowerCase();
 			if (arg === "on") soundEnabled = true;
 			else if (arg === "off") soundEnabled = false;
@@ -572,6 +575,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("gate-notify", {
 		description: "Turn the approval desktop notification on or off: /gate-notify [on|off]",
 		handler: async (args, ctx) => {
+			if (!IS_MAC) return ctx.ui.notify("Desktop notifications need macOS", "warning");
 			const arg = args.trim().toLowerCase();
 			if (arg === "on") notifyEnabled = true;
 			else if (arg === "off") notifyEnabled = false;
