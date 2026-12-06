@@ -1,6 +1,6 @@
 # Approval gate
 
-`approval-gate.ts` asks you before the agent runs `bash`, `write`, `edit`, `ast_edit` or `eval`. Rule files can allow or deny calls by path, so the gate asks only about the rest.
+`approval-gate.ts` asks you before the agent runs `bash`, `write`, `edit`, `ast_edit`, `eval`, `read`, `grep` or `glob`. Rule files can allow or deny calls by path, so the gate asks only about the rest. A deny rule can protect a folder, for example one covered by an NDA.
 
 ## Install
 
@@ -112,7 +112,7 @@ The gate reads both files on every gated call, so an edit applies at once. Proje
 
 | Field | Required | Meaning |
 |---|---|---|
-| `tool` | yes | A tool name (`write`, `edit`, `ast_edit`, `eval`, `bash`), a bash command word (`git`, `rm`), or `*` for every gated call. |
+| `tool` | yes | A tool name (`write`, `edit`, `ast_edit`, `eval`, `bash`, `read`, `grep`, `glob`), a bash command word (`git`, `rm`), or `*` for every gated call. |
 | `effect` | yes | `allow` or `deny`. |
 | `paths` | no | A list of folders. A rule covers a folder and everything below it. Without `paths`, the rule matches every call of its `tool`. |
 
@@ -123,6 +123,23 @@ The gate reads both files on every gated call, so an edit applies at once. Proje
 - An allow rule with `paths` covers a call only when every path of the call is inside an allowed folder. Several allow rules for the same tool add up.
 - A call that no allow rule covers goes to the prompt.
 
+### Protecting a folder from reading
+
+A deny rule makes its folder a protected folder. For `read`, `grep` and `glob`, the gate also blocks a call that would expose the protected folder without naming it:
+
+| Call | Blocked when the protected folder is |
+|---|---|
+| `read` of a folder | Within the two levels the listing shows. A listing shows names, not contents. |
+| `grep` or `glob` | Anywhere below the searched folder, at any depth. |
+
+The reason tells the model to use a narrower path. `bash`, `write` and `edit` do not use this check, because the working folder always counts as a path of a bash call, and every command run in the parent project would then be blocked.
+
+A rule with `"tool": "*"` covers the read tools too. This blocks every gated tool for `~/Work/nda`:
+
+```json
+{ "rules": [ { "tool": "*", "effect": "deny", "paths": ["~/Work/nda"] } ] }
+```
+
 ### Which paths a call touches
 
 | Tool | Paths |
@@ -132,6 +149,8 @@ The gate reads both files on every gated call, so an edit applies at once. Proje
 | `ast_edit` | Each entry of `paths`. A glob counts as its leading folder, so `src/**/*.ts` is `src`. |
 | `eval` | None. The gate cannot read code. Only a rule with no `paths` covers an `eval` call. |
 | `bash` | The working folder, plus every word of the command that has a `/`, is `.` or `..`, or names an existing file. |
+| `read` | Each entry of `path`, a list separated by `;`. A selector such as `file.ts:50-100` is cut off. URLs and internal URLs such as `https://...` and `skill://x` are not files, so a call with only those is not gated. A `file://` URL counts as its file. |
+| `grep`, `glob` | The same as `read`. With no `path`, the working folder. A glob counts as its leading folder. An entry that starts with `!` is an exclusion and is ignored. |
 
 The gate expands `~`, resolves relative paths against the working folder, and follows symlinks before it compares. On macOS `/tmp` becomes `/private/tmp`. A rule you write as `/tmp/x` still matches.
 
@@ -154,6 +173,7 @@ If a file has bad JSON or a bad rule, the gate ignores every rule in that file a
 
 ## Not covered
 
-- `read`, `grep`, `glob` and other tools are not gated.
+- Tools other than the eight above are not gated, such as `todo`, `task` and `web_search`.
+- Reading a protected folder through `bash` is blocked only when its path appears in the command text. Pipes, variables and globs go to the prompt, so you decide.
 - The gate does not stop a command from touching a path it cannot read from the command text.
 - Approvals from the prompt are not saved, except through the "always allow" choice.

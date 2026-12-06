@@ -3,8 +3,11 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileS
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { type ChildProcess, spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
-const GATED = new Set(["bash", "write", "edit", "ast_edit", "eval"]);
+const GATED: Record<string, true> = {
+	bash: true, write: true, edit: true, ast_edit: true, eval: true, read: true, grep: true, glob: true,
+};
 const MAX_LINES = 20;
 const MAX_CHARS = 2000;
 const MAX_LABEL = 100;
@@ -17,10 +20,11 @@ const NO_REASON = "No, with a reason";
 
 // Bash commands that run other commands or change the folder. The gate cannot
 // see what they do, so it treats a call that uses them as unreadable.
-const WRAPPERS = new Set([
-	"cd", "pushd", "popd", "source", ".", "eval", "exec", "sudo", "env", "xargs",
-	"sh", "bash", "zsh", "nohup", "time", "command", "builtin", "watch",
-]);
+const WRAPPERS: Record<string, true> = {
+	cd: true, pushd: true, popd: true, source: true, ".": true, eval: true, exec: true, sudo: true,
+	env: true, xargs: true, sh: true, bash: true, zsh: true, nohup: true, time: true, command: true,
+	builtin: true, watch: true,
+};
 
 const USER_RULES_FILE = join(homedir(), ".omp", "agent", "approval-gate.json");
 
@@ -50,6 +54,7 @@ interface Unit {
 	tool: string; // the gated tool name
 	key: string; // the bash command word, or the tool name
 	paths: string[] | null; // null when the gate cannot read the paths
+	reach?: Array<{ folder: string; depth: number }>; // folders whose contents a listing or search exposes, to `depth` levels
 }
 
 type UiContext = { hasUI: boolean; ui: { notify(message: string, type?: "info" | "warning" | "error"): void } };
@@ -245,7 +250,7 @@ function parseBash(command: string, cwd: string): Unit[] | null {
 	for (const [first, ...args] of commands) {
 		if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(first)) return null;
 		const key = basename(first);
-		if (WRAPPERS.has(key)) return null;
+		if (Object.hasOwn(WRAPPERS, key)) return null;
 		const candidates = first.includes("/") ? [first] : [];
 		for (const arg of args) {
 			let candidate = arg;
@@ -286,6 +291,60 @@ function globBase(p: string): string {
 	return kept.join("/") || ".";
 }
 
+function isDir(p: string): boolean {
+	try {
+		return statSync(p).isDirectory();
+	} catch {
+		return false;
+	}
+}
+
+const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
+
+// Cut a trailing selector such as ":50-100" or ":raw" from a path. A path that
+// exists as written is kept whole.
+function stripSelector(p: string, cwd: string): string {
+	let candidate = p;
+	while (candidate.includes(":") && !existsSync(resolve(cwd, expandHome(candidate)))) {
+		candidate = candidate.slice(0, candidate.lastIndexOf(":"));
+	}
+	return existsSync(resolve(cwd, expandHome(candidate))) ? candidate : p;
+}
+
+// read, grep and glob take a ";" separated list of paths. URLs are not files, so
+// they are skipped, except file:// URLs. A call with no file path is not gated.
+function analyzeReadTool(toolName: string, input: Record<string, unknown>, cwd: string): Unit[] {
+	const raw = typeof input.path === "string" && input.path.trim() !== "" ? input.path : ".";
+	const paths: string[] = [];
+	const reach: Array<{ folder: string; depth: number }> = [];
+	for (const entry of raw.split(";").map(e => e.trim())) {
+		if (entry === "" || entry.startsWith("!")) continue;
+		let target = entry;
+		if (URL_SCHEME.test(entry)) {
+			if (!entry.startsWith("file://")) continue;
+			target = fileURLToPath(entry);
+		}
+		if (!GLOB_CHARS.test(target)) target = stripSelector(target, cwd);
+		const real = realPath(resolve(cwd, expandHome(globBase(target))));
+		paths.push(real);
+		// A folder read lists two levels of names. grep and glob walk the whole tree.
+		if (isDir(real)) reach.push({ folder: real, depth: toolName === "read" ? 2 : Number.POSITIVE_INFINITY });
+	}
+	if (paths.length === 0) return [];
+	return [{ tool: toolName, key: toolName, paths, reach }];
+}
+
+// The first protected folder that a folder listing or search would expose.
+function reachedFolder(unit: Unit, protectedFolders: string[]): { folder: string; from: string } | undefined {
+	for (const { folder: from, depth } of unit.reach ?? []) {
+		for (const folder of protectedFolders) {
+			if (folder === from || !inside(folder, from)) continue;
+			if (folder.slice(from.length).split(sep).filter(Boolean).length <= depth) return { folder, from };
+		}
+	}
+	return undefined;
+}
+
 function analyze(toolName: string, input: Record<string, unknown>, cwd: string): Unit[] {
 	const unit = (paths: string[] | null): Unit[] => [{ tool: toolName, key: toolName, paths }];
 	const toPaths = (raw: string[]) => raw.map(p => realPath(resolve(cwd, expandHome(p))));
@@ -307,6 +366,10 @@ function analyze(toolName: string, input: Record<string, unknown>, cwd: string):
 			if (!Array.isArray(raw) || raw.length === 0 || raw.some(p => typeof p !== "string")) return unit(null);
 			return unit(toPaths(raw.map(p => globBase(String(p)))));
 		}
+		case "read":
+		case "grep":
+		case "glob":
+			return analyzeReadTool(toolName, input, cwd);
 		default:
 			return unit(null);
 	}
@@ -325,9 +388,19 @@ function decide(units: Unit[], rules: Rule[]): Verdict {
 		const matching = rules.filter(rule => rule.tool === "*" || rule.tool === unit.tool || rule.tool === unit.key);
 		for (const rule of matching) {
 			if (rule.effect !== "deny") continue;
-			const hit = rule.paths === undefined ? "all calls" : unit.paths?.find(p => rule.paths?.some(f => inside(p, f)));
+			if (rule.paths === undefined) {
+				return { deny: `Blocked by rule: ${rule.tool} is denied for all calls (${rule.file})`, allowed: false };
+			}
+			const hit = unit.paths?.find(p => rule.paths?.some(f => inside(p, f)));
 			if (hit !== undefined) {
 				return { deny: `Blocked by rule: ${rule.tool} is denied for ${tilde(hit)} (${rule.file})`, allowed: false };
+			}
+			const reached = reachedFolder(unit, rule.paths);
+			if (reached !== undefined) {
+				return {
+					deny: `Blocked by rule: ${rule.tool} is denied for ${tilde(reached.folder)} (${rule.file}). This ${unit.tool} call would reach it through ${tilde(reached.from)}. Use a narrower path.`,
+					allowed: false,
+				};
 			}
 		}
 		const allows = matching.filter(rule => rule.effect === "allow");
@@ -418,6 +491,11 @@ function describe(toolName: string, input: Record<string, unknown>): string {
 			return String(input.code ?? "");
 		case "write":
 			return String(input.path ?? "");
+		case "read":
+		case "glob":
+			return String(input.path ?? "");
+		case "grep":
+			return `${String(input.pattern ?? "")}\nin ${String(input.path ?? ".")}`;
 		case "edit": {
 			const paths = editPaths(input);
 			return paths.length > 0 ? paths.join("\n") : "(unknown path)";
@@ -586,7 +664,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
-		if (!GATED.has(event.toolName)) return undefined;
+		if (!Object.hasOwn(GATED, event.toolName)) return undefined;
 
 		const input = event.input as Record<string, unknown>;
 		const units = analyze(event.toolName, input, ctx.cwd);

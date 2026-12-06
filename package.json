@@ -1,7 +1,7 @@
 {
 	"name": "omp-approval-gate",
-	"version": "0.1.0",
-	"description": "Approval gate extension for omp: asks before bash, write, edit, ast_edit and eval calls, with path rules and macOS sound and banner alerts",
+	"version": "0.2.0",
+	"description": "Approval gate extension for omp: asks before bash, write, edit, ast_edit, eval, read, grep and glob calls, with path rules and macOS sound and banner alerts",
 	"license": "MIT",
 	"repository": {
 		"type": "git",
